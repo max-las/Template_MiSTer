@@ -1667,13 +1667,50 @@ audio_out audio_out
 
 ////////////////  User I/O (USB 3.0 connector) /////////////////////////
 
-assign USER_IO[0] =                       !user_out[0]  ? 1'b0 : user_pp[0] ? 1'b1 : 1'bZ;
-assign USER_IO[1] =                       !user_out[1]  ? 1'b0 : user_pp[1] ? 1'b1 : 1'bZ;
-assign USER_IO[2] = !(SW[1] ? HDMI_I2S   : user_out[2]) ? 1'b0 : (~SW[1] & user_pp[2]) ? 1'b1 : 1'bZ;
-assign USER_IO[3] =                       !user_out[3]  ? 1'b0 : user_pp[3] ? 1'b1 : 1'bZ;
-assign USER_IO[4] = !(SW[1] ? HDMI_SCLK  : user_out[4]) ? 1'b0 : (~SW[1] & user_pp[4]) ? 1'b1 : 1'bZ;
-assign USER_IO[5] = !(SW[1] ? HDMI_LRCLK : user_out[5]) ? 1'b0 : (~SW[1] & user_pp[5]) ? 1'b1 : 1'bZ;
-assign USER_IO[6] =                       !user_out[6]  ? 1'b0 : user_pp[6] ? 1'b1 : 1'bZ;
+// MISTER_USER_PP: rising edge boost on the pins the core sets in USER_PP.
+// When such a pin goes to 1, it is driven high for about 230 ns, then released
+// as with open-drain, and the pull-ups keep it high. A device that pulls the pin
+// low can only fight the FPGA during that pulse, not for as long as the pin is 1.
+// Pins 2, 4 and 5 are never driven high while SW[1] puts HDMI audio on them.
+wire [6:0] user_pp_req = user_out & user_pp & {1'b1, ~SW[1], ~SW[1], 1'b1, ~SW[1], 2'b11};
+wire [6:0] user_pp_on;
+
+`ifdef MISTER_USER_PP
+reg  [6:0] user_pp_s1, user_pp_s2, user_pp_done;
+reg  [3:0] user_pp_cnt[0:6];
+integer    user_pp_i;
+
+// user_pp_done[n] is set 11-12 cycles of 50 MHz (220-240 ns) after user_pp_req[n] rises
+// (resynchronization, then 10 to count), and cleared once it is seen low again.
+// A pulse of 0 shorter than ~60 ns may be missed: the next edge is then not
+// boosted and rises through the pull-ups, as without MISTER_USER_PP.
+always @(posedge FPGA_CLK2_50) begin
+	user_pp_s1 <= user_pp_req;
+	user_pp_s2 <= user_pp_s1;
+	for(user_pp_i = 0; user_pp_i < 7; user_pp_i = user_pp_i + 1) begin
+		if(~user_pp_s2[user_pp_i]) begin
+			user_pp_cnt[user_pp_i]  <= 0;
+			user_pp_done[user_pp_i] <= 0;
+		end
+		else if(~user_pp_done[user_pp_i]) begin
+			user_pp_cnt[user_pp_i]  <= user_pp_cnt[user_pp_i] + 1'd1;
+			user_pp_done[user_pp_i] <= (user_pp_cnt[user_pp_i] == 4'd9);
+		end
+	end
+end
+
+assign user_pp_on = user_pp_req & ~user_pp_done;
+`else
+assign user_pp_on = 7'd0;
+`endif
+
+assign USER_IO[0] =                       !user_out[0]  ? 1'b0 : user_pp_on[0] ? 1'b1 : 1'bZ;
+assign USER_IO[1] =                       !user_out[1]  ? 1'b0 : user_pp_on[1] ? 1'b1 : 1'bZ;
+assign USER_IO[2] = !(SW[1] ? HDMI_I2S   : user_out[2]) ? 1'b0 : user_pp_on[2] ? 1'b1 : 1'bZ;
+assign USER_IO[3] =                       !user_out[3]  ? 1'b0 : user_pp_on[3] ? 1'b1 : 1'bZ;
+assign USER_IO[4] = !(SW[1] ? HDMI_SCLK  : user_out[4]) ? 1'b0 : user_pp_on[4] ? 1'b1 : 1'bZ;
+assign USER_IO[5] = !(SW[1] ? HDMI_LRCLK : user_out[5]) ? 1'b0 : user_pp_on[5] ? 1'b1 : 1'bZ;
+assign USER_IO[6] =                       !user_out[6]  ? 1'b0 : user_pp_on[6] ? 1'b1 : 1'bZ;
 
 assign user_in[0] =         USER_IO[0];
 assign user_in[1] =         USER_IO[1];
